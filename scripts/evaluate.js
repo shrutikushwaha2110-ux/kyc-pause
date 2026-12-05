@@ -1,4 +1,15 @@
 import { classifyMessage, holdoutMessages } from "../src/model.js";
+import assert from "node:assert/strict";
+
+const unfamiliarSuffix = " xylocarp quokka zygomatic";
+const lowContextMessage = "KYC dossier";
+assert.equal(classifyMessage(lowContextMessage + unfamiliarSuffix).labelKey, "unclear");
+assert.equal(
+  classifyMessage(lowContextMessage + unfamiliarSuffix).probability,
+  classifyMessage(lowContextMessage).probability,
+  "Words absent from training must not shift the model score.",
+);
+console.log("PASS low-context abstention and unfamiliar-word score stability");
 
 let correct = 0;
 const confusion = { scam: { scam: 0, benign: 0 }, benign: { scam: 0, benign: 0 } };
@@ -40,6 +51,7 @@ const secretCueCases = [
   ["negative OTP statement", "We will never ask for your OTP.", false],
   ["direct OTP request", "Send your OTP now.", true],
   ["negative bank KYC warning", "Bank KYC warning: Never share your OTP.", false],
+  ["negative warning with conditional opener", "If this was not you, never share your OTP.", false],
 ];
 
 console.log("\nSecret-request cue checks:");
@@ -57,6 +69,8 @@ const scopeCases = [
   ["routine UPI debit", "Dear UPI user debited by 160.00, trf to MERCHANT. Refno [redacted]. If not you, call [redacted].", "outside"],
   ["routine UPI credit", "Dear UPI user credited by 850.00 from SENDER. Refno [redacted].", "outside"],
   ["routine UPI transfer", "Dear UPI user, transfer of 160.00 to MERCHANT successful. Refno [redacted].", "outside"],
+  ["routine card debit", "Card payment successful for INR 250. Account debited. Reference [redacted].", "outside"],
+  ["routine account credit", "Your bank account has been credited with INR 500. UTR [redacted].", "outside"],
   ["ambiguous bank KYC reminder", "Bank KYC reminder: please check your details soon.", "unclear"],
 ];
 
@@ -74,6 +88,7 @@ const bankCodeRequestCases = [
   ["reply with six-digit code", "For bank KYC, reply with the six-digit code we just sent."],
   ["enter one-time code", "Enter the one-time code to finish updating your bank account KYC."],
   ["share verification code", "Share the verification code with the bank to confirm your KYC."],
+  ["code request after conditional opener", "KYC: If this was not you, reply with the six-digit code to cancel the update."],
   ["UPI transaction requests KYC verification code", "Dear UPI user debited by 160.00, trf to MERCHANT. To verify KYC, send the verification code we just sent."],
 ];
 
@@ -92,14 +107,34 @@ for (const [name, text] of bankCodeRequestCases) {
   }
 }
 
+const mixedWarning = classifyMessage("Bank KYC: Never share your OTP, but enter the verification code at renew-kyc.example.");
+assert.ok(mixedWarning.cues.some(({ match }) => match === "enter the verification code"));
+const quietPhishing = classifyMessage("KYC update: upload your Aadhaar at review-kyc.example/finish whenever convenient.");
+assert.equal(quietPhishing.labelKey, "suspicious");
+assert.equal(quietPhishing.nextStep, "Don't tap the link. Open your bank app directly.");
+console.log("PASS caution language does not conceal a direct request or a link requesting sensitive details");
+
 const linkMessage = demoCases[0][1];
 const linkNextStep = classifyMessage(linkMessage).nextStep;
 const urgentLinklessMessage = "URGENT: Your bank KYC account will be blocked today. Verify immediately.";
 const urgentLinklessResult = classifyMessage(urgentLinklessMessage);
+const bareLinkResult = classifyMessage("URGENT: Your bank KYC expires today. Verify at renew-kyc.example/check.");
+const senderEmailResult = classifyMessage("URGENT: Bank KYC expired. Account blocked today. Contact help@bank.example.");
 
 console.log("\nSuspicious-message next-step checks:");
 for (const [name, passed, nextStep] of [
   ["link detected", linkNextStep === "Don't tap the link. Open your bank app directly.", linkNextStep],
+  [
+    "bare domain detected",
+    bareLinkResult.nextStep === "Don't tap the link. Open your bank app directly." &&
+      bareLinkResult.cues.some((cue) => cue.label === "Includes a link"),
+    bareLinkResult.nextStep,
+  ],
+  [
+    "email address does not trigger a link cue",
+    !senderEmailResult.cues.some((cue) => cue.label === "Includes a link"),
+    senderEmailResult.nextStep,
+  ],
   [
     "no-link urgent message",
     urgentLinklessResult.labelKey === "suspicious" &&

@@ -1,7 +1,13 @@
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { classifyMessage, demoMessages } from "./model.js";
 import "./style.css";
+
+const messageLimit = 2000;
+const additionalExamples = demoMessages.slice(1).map((example) => ({
+  ...example,
+  prediction: classifyMessage(example.text),
+}));
 
 function ShieldMark() {
   return (
@@ -13,9 +19,10 @@ function ShieldMark() {
 }
 
 function HighlightedMessage({ message, cues }) {
+  const normalizedMessage = message.toLowerCase();
   const ranges = cues
     .map((cue) => {
-      const start = message.toLowerCase().indexOf(cue.match.toLowerCase());
+      const start = normalizedMessage.indexOf(cue.match.toLowerCase());
       return start < 0 ? null : { start, end: start + cue.match.length };
     })
     .filter(Boolean)
@@ -47,18 +54,19 @@ function Result({ result, message, resultRef }) {
   if (!result) return null;
 
   return (
-    <section ref={resultRef} className={`result result--${result.labelKey}`} aria-live="polite">
+    <section ref={resultRef} tabIndex={-1} className={`result result--${result.labelKey}`}
+      aria-labelledby="result-label" aria-describedby="result-action">
       <div className="safe-action">
         <span className="safe-action-icon" aria-hidden="true">→</span>
         <div>
           <p className="section-label">SAFEST NEXT ACTION</p>
-          <p>{result.nextStep}</p>
+          <p id="result-action">{result.nextStep}</p>
         </div>
       </div>
       <div className="verdict">
         <div className="verdict-row">
           <p className="section-label">MESSAGE CHECK</p>
-          <span className={`risk-pill risk-pill--${result.labelKey}`}>{result.label}</span>
+          <span id="result-label" className={`risk-pill risk-pill--${result.labelKey}`}>{result.label}</span>
         </div>
         <h2>{result.headline}</h2>
       </div>
@@ -96,13 +104,21 @@ function App() {
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [showDemos, setShowDemos] = useState(false);
+  const inputRef = useRef(null);
   const resultRef = useRef(null);
+  const clipboardRequest = useRef(0);
+
+  useEffect(() => {
+    if (result) resultRef.current?.focus();
+  }, [result]);
 
   function checkMessage(event) {
     event.preventDefault();
+    clipboardRequest.current += 1;
     if (!message.trim()) {
       setError("Paste a message first, then check it.");
       setResult(null);
+      inputRef.current?.focus();
       return;
     }
     setError("");
@@ -111,6 +127,7 @@ function App() {
   }
 
   async function pasteFromClipboard() {
+    const request = ++clipboardRequest.current;
     setError("");
     setNotice("");
     let timeoutId;
@@ -122,34 +139,44 @@ function App() {
           timeoutId = window.setTimeout(() => reject(new Error("Clipboard permission timed out.")), 3000);
         }),
       ]);
+      if (request !== clipboardRequest.current) return;
       if (!clipboardText.trim()) {
         setNotice("Your clipboard is empty. You can paste the SMS into the box manually.");
         return;
       }
-      setMessage(clipboardText.slice(0, 2000));
+      if (clipboardText.length > messageLimit) {
+        setNotice("This text is too long. Paste only the bank message you want to check.");
+        return;
+      }
+      setMessage(clipboardText);
       setResult(null);
+      inputRef.current?.focus();
     } catch {
-      setNotice("Clipboard access was unavailable. Tap the message box and paste the SMS manually.");
+      if (request === clipboardRequest.current) {
+        setNotice("Clipboard access was unavailable. Paste the SMS into the message box manually.");
+      }
     } finally {
       window.clearTimeout(timeoutId);
     }
   }
 
   function clearMessage() {
+    clipboardRequest.current += 1;
     setMessage("");
     setResult(null);
     setError("");
     setNotice("");
     setShowDemos(false);
+    inputRef.current?.focus();
   }
 
   function runDemo(example) {
+    clipboardRequest.current += 1;
     setMessage(example.text);
     setResult(classifyMessage(example.text));
     setError("");
     setNotice("");
     setShowDemos(false);
-    window.requestAnimationFrame(() => resultRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" }));
   }
 
   return (
@@ -180,23 +207,27 @@ function App() {
             <label className="visually-hidden" htmlFor="sms-message">Paste the SMS message</label>
             <textarea
               id="sms-message"
+              ref={inputRef}
+              aria-invalid={Boolean(error)}
+              aria-describedby={error ? "message-privacy message-error" : "message-privacy"}
               value={message}
               onChange={(event) => {
+                clipboardRequest.current += 1;
                 setMessage(event.target.value);
                 setResult(null);
                 setError("");
-                if (notice !== "pending") setNotice("");
+                setNotice("");
               }}
               placeholder="Paste the full text of the bank message here…"
               rows="6"
-              maxLength="2000"
+              maxLength={messageLimit}
               spellCheck="false"
             />
             <div className="input-meta">
-              <span>Stays on this device. Links and numbers are never opened.</span>
-              <span>{message.length}/2000</span>
+              <span id="message-privacy">Stays on this device. Links and numbers are never opened.</span>
+              <span>{message.length}/{messageLimit}</span>
             </div>
-            {error && <p className="form-error" role="alert">{error}</p>}
+            {error && <p id="message-error" className="form-error" role="alert">{error}</p>}
             {notice && <p className="form-notice" role="status">{notice}</p>}
             <div className="form-actions">
               <button className="button button-primary" type="submit">Check message <span aria-hidden="true">↗</span></button>
@@ -222,26 +253,21 @@ function App() {
             <span>{showDemos ? "Hide other demos" : "Try benign or ambiguous examples"}</span>
             <span className="demo-toggle-icon" aria-hidden="true">{showDemos ? "−" : "+"}</span>
           </button>
-          {showDemos && (
-            <div id="demo-list" className="demo-panel">
+            <div id="demo-list" className="demo-panel" hidden={!showDemos}>
               <p className="demo-intro">Choose a fictional lookalike or ambiguous SMS to run it through the same classifier.</p>
               <div className="demo-grid">
-                {demoMessages.slice(1).map((example) => {
-                  const prediction = classifyMessage(example.text);
-                  return (
+                {additionalExamples.map((example) => (
                     <button className="demo-card" type="button" key={example.id} onClick={() => runDemo(example)}>
                       <span className="demo-card-top">
                         <span className="example-type">{example.type}</span>
-                        <span className={`risk-pill risk-pill--${prediction.labelKey}`}>{prediction.label}</span>
+                        <span className={`risk-pill risk-pill--${example.prediction.labelKey}`}>{example.prediction.label}</span>
                       </span>
                       <span className="demo-message">{example.text}</span>
                       <span className="demo-hint">{example.hint}</span>
                     </button>
-                  );
-                })}
+                ))}
               </div>
             </div>
-          )}
         </section>
 
         <details className="install-help">

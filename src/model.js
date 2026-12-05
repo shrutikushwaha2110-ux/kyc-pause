@@ -94,8 +94,8 @@ for (const { label, text } of trainingMessages) {
   }
 }
 
-function scamProbability(text) {
-  const tokens = tokenize(text);
+function scoreKnownWords(text) {
+  const tokens = tokenize(text).filter((token) => vocabulary.has(token));
   const scores = {};
   for (const label of ["scam", "benign"]) {
     scores[label] = Math.log(documentCounts[label] / trainingMessages.length);
@@ -107,10 +107,10 @@ function scamProbability(text) {
   const maxScore = Math.max(scores.scam, scores.benign);
   const scamExp = Math.exp(scores.scam - maxScore);
   const benignExp = Math.exp(scores.benign - maxScore);
-  return scamExp / (scamExp + benignExp);
+  return { probability: scamExp / (scamExp + benignExp), knownWordCount: new Set(tokens).size };
 }
 
-const secretRequestPattern = /\b(?:send|share|enter|reply\s+with)\b.{0,55}\b(?:otp|one[- ]time (?:password|code)|(?:verification|security|confirmation|six[- ]digit|6[- ]digit) code|pin|password)\b/gi;
+const secretRequestPattern = /\b(?:send|share|enter|reply\s+with)\b[^.!?;\r\n]{0,55}?\b(?:otp|one[- ]time (?:password|code)|(?:verification|security|confirmation|six[- ]digit|6[- ]digit) code|pin|password)\b/gi;
 
 function findSecretRequest(text) {
   for (const match of text.matchAll(secretRequestPattern)) {
@@ -120,7 +120,10 @@ function findSecretRequest(text) {
       text.lastIndexOf("?", match.index),
       text.lastIndexOf(";", match.index),
     ) + 1;
-    const precedingText = text.slice(clauseStart, match.index);
+    const precedingText = text.slice(clauseStart, match.index)
+      .split(/\b(?:but|however|instead)\b/i)
+      .at(-1)
+      .replace(/(?:^|:)\s*(?:if|unless)\b[^,]*,/i, "");
     if (/\b(?:never|not|don't|do not|won't|will not|can't|cannot)\b/i.test(precedingText)) {
       continue;
     }
@@ -133,7 +136,7 @@ const cueRules = [
   { label: "Asks for a secret", find: findSecretRequest },
   { label: "Pushes urgent action", pattern: /\b(?:urgent(?:ly)?|immediately|right now|today|tonight|within \d+ hours?|final (?:warning|notice)|last chance)\b/i },
   { label: "Threatens account access", pattern: /\b(?:blocked|block|suspend(?:ed|ed)?|freeze|frozen|close|closure|restricted|disabled)\b/i },
-  { label: "Includes a link", pattern: /\b(?:https?:\/\/|www\.)[^\s]+|\b(?:bit\.ly|tinyurl\.com|t\.co)\/[^\s]*/i },
+  { label: "Includes a link", pattern: /\b(?:https?:\/\/|www\.)[^\s<>]+|(?<![\w@.-])(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:example|in|com|net|org|co|ly|info|xyz|app|bank)(?![\w-])(?:\/[^\s<>]*)?/i },
   { label: "Requests sensitive details", pattern: /\b(?:share|send|submit|enter|confirm|verify|update)\b.{0,45}\b(?:aadhaar|aadhar|pan|card number|bank details|account details|customer id)\b/i },
 ];
 
@@ -150,27 +153,34 @@ function findCues(text) {
   return cueRules.flatMap(({ label, pattern, find }) => {
     const match = find ? find(text) : text.match(pattern)?.[0];
     return match ? [{ label, match }] : [];
-  }).slice(0, 3);
+  });
 }
 
 function isOutsideScope(text) {
   const isUpiTransaction = /\bupi\b/i.test(text) && upiTransactionPattern.test(text);
   const requestsKycOrIdentityVerification =
     /\bkyc\b/i.test(text) || identityVerificationRequestPattern.test(text);
-  if (isUpiTransaction && !requestsKycOrIdentityVerification) return true;
+  const isOtherTransactionAlert =
+    /\b(?:debited|credited|transaction|payment)\b/i.test(text) &&
+    /\b(?:ref(?:no|erence)?|utr|txn|successful|received|debited|credited)\b/i.test(text);
+  if ((isUpiTransaction || isOtherTransactionAlert) && !requestsKycOrIdentityVerification && !findSecretRequest(text)) return true;
   return !bankKycContextPattern.test(text) && unrelatedMessagePatterns.some((pattern) => pattern.test(text));
 }
 
 export function classifyMessage(text) {
-  const probability = scamProbability(text);
+  const { probability, knownWordCount } = scoreKnownWords(text);
   const outsideScope = isOutsideScope(text);
   const cues = findCues(text);
   const directSecretRequest = cues.some((cue) => cue.label === "Asks for a secret");
   const bankKycMessage = bankKycContextPattern.test(text) || identityVerificationRequestPattern.test(text);
+  const linkCue = cues.some((cue) => cue.label === "Includes a link");
+  const sensitiveDetailsCue = cues.some((cue) => cue.label === "Requests sensitive details");
   const labelKey = outsideScope
     ? "outside"
-    : bankKycMessage && directSecretRequest
+    : bankKycMessage && (directSecretRequest || (linkCue && sensitiveDetailsCue))
       ? "suspicious"
+      : knownWordCount < 3 && cues.length === 0
+        ? "unclear"
       : probability >= 0.72
         ? "suspicious"
         : probability >= 0.01
@@ -183,7 +193,7 @@ export function classifyMessage(text) {
     outside: "Outside scope",
   };
   const headlines = {
-    suspicious: "This message has common scam signals.",
+    suspicious: cues.length ? "This message has common scam signals." : "This message matches a suspicious pattern.",
     unclear: "There isn’t enough to be sure.",
     few: "No strong scam pattern spotted.",
     outside: "This message is outside the bank KYC check.",
@@ -195,11 +205,11 @@ export function classifyMessage(text) {
   };
   const nextStep = labelKey !== "suspicious"
     ? nextSteps[labelKey]
-    : cues.some((cue) => cue.label === "Includes a link")
+    : linkCue
       ? "Don't tap the link. Open your bank app directly."
       : directSecretRequest
         ? "Don't share the code. Open your bank app directly."
-        : cues.some((cue) => cue.label === "Requests sensitive details")
+        : sensitiveDetailsCue
           ? "Don't share personal details in reply. Open your bank app directly."
           : cues.some((cue) => cue.label === "Pushes urgent action" || cue.label === "Threatens account access")
             ? "Don't let the message rush you. Open your bank app directly."
@@ -210,7 +220,7 @@ export function classifyMessage(text) {
     labelKey,
     probability,
     headline: headlines[labelKey],
-    cues: outsideScope ? [] : cues,
+    cues: outsideScope ? [] : cues.slice(0, 3),
     nextStep,
   };
 }

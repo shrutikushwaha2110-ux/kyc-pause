@@ -2,9 +2,9 @@
 
 ## Live app
 
-**http://127.0.0.1:5173/**
+**https://kyc-pause-gamma.vercel.app/**
 
-This is the local demo URL on the development machine. To start it again, run `npm.cmd run dev` from the repository root.
+To run locally, use `npm.cmd ci` followed by `npm.cmd run dev` from the repository root.
 
 ## Three-step evaluator walkthrough
 
