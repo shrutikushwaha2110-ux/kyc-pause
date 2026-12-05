@@ -138,6 +138,9 @@ const cueRules = [
 ];
 
 const bankKycContextPattern = /\b(?:kyc|bank account|account|debit card|credit card|net banking|mobile banking)\b/i;
+const upiTransactionPattern = /\b(?:debit(?:ed)?|credit(?:ed)?|transfer(?:red)?|trf)\b/i;
+const identityVerificationRequestPattern =
+  /\b(?:verify|verification|confirm|confirmation|authenticate|authentication)\b.{0,45}\b(?:your )?identity\b|\bidentity (?:verification|check)\b.{0,45}\b(?:code|send|share|enter|reply|verify|confirm|required|complete)\b/i;
 const unrelatedMessagePatterns = [
   /\b(?:parcel|courier|shipment|package|delivery|tracking number|track(?:ing)? (?:your )?(?:parcel|package|shipment))\b/i,
   /\b(?:job offer|job vacancy|job opening|job opportunity|recruitment|employment|hiring|work[- ]from[- ]home|interview)\b/i,
@@ -151,6 +154,10 @@ function findCues(text) {
 }
 
 function isOutsideScope(text) {
+  const isUpiTransaction = /\bupi\b/i.test(text) && upiTransactionPattern.test(text);
+  const requestsKycOrIdentityVerification =
+    /\bkyc\b/i.test(text) || identityVerificationRequestPattern.test(text);
+  if (isUpiTransaction && !requestsKycOrIdentityVerification) return true;
   return !bankKycContextPattern.test(text) && unrelatedMessagePatterns.some((pattern) => pattern.test(text));
 }
 
@@ -159,7 +166,7 @@ export function classifyMessage(text) {
   const outsideScope = isOutsideScope(text);
   const cues = findCues(text);
   const directSecretRequest = cues.some((cue) => cue.label === "Asks for a secret");
-  const bankKycMessage = bankKycContextPattern.test(text);
+  const bankKycMessage = bankKycContextPattern.test(text) || identityVerificationRequestPattern.test(text);
   const labelKey = outsideScope
     ? "outside"
     : bankKycMessage && directSecretRequest
@@ -182,11 +189,21 @@ export function classifyMessage(text) {
     outside: "This message is outside the bank KYC check.",
   };
   const nextSteps = {
-    suspicious: "Don't tap the link. Open your bank app directly.",
-    unclear: "Don't use links in the message. Check in your bank app or call the number on your card.",
+    unclear: "Check in your bank app or call the number on your card before acting.",
     few: "If you need to act, open your bank app directly or visit a branch.",
     outside: "This checker only reviews bank KYC SMS. Verify other messages with the relevant organization through a trusted channel.",
   };
+  const nextStep = labelKey !== "suspicious"
+    ? nextSteps[labelKey]
+    : cues.some((cue) => cue.label === "Includes a link")
+      ? "Don't tap the link. Open your bank app directly."
+      : directSecretRequest
+        ? "Don't share the code. Open your bank app directly."
+        : cues.some((cue) => cue.label === "Requests sensitive details")
+          ? "Don't share personal details in reply. Open your bank app directly."
+          : cues.some((cue) => cue.label === "Pushes urgent action" || cue.label === "Threatens account access")
+            ? "Don't let the message rush you. Open your bank app directly."
+            : "Verify through your bank app directly before acting.";
 
   return {
     label: labels[labelKey],
@@ -194,6 +211,6 @@ export function classifyMessage(text) {
     probability,
     headline: headlines[labelKey],
     cues: outsideScope ? [] : cues,
-    nextStep: nextSteps[labelKey],
+    nextStep,
   };
 }

@@ -54,6 +54,9 @@ for (const [name, text, expected] of secretCueCases) {
 const scopeCases = [
   ["parcel tracking", "Your parcel is out for delivery. Track your package at parcel-tracker.example.", "outside"],
   ["job offer", "Congratulations! You have a job offer. Reply to schedule an interview.", "outside"],
+  ["routine UPI debit", "Dear UPI user debited by 160.00, trf to MERCHANT. Refno [redacted]. If not you, call [redacted].", "outside"],
+  ["routine UPI credit", "Dear UPI user credited by 850.00 from SENDER. Refno [redacted].", "outside"],
+  ["routine UPI transfer", "Dear UPI user, transfer of 160.00 to MERCHANT successful. Refno [redacted].", "outside"],
   ["ambiguous bank KYC reminder", "Bank KYC reminder: please check your details soon.", "unclear"],
 ];
 
@@ -71,14 +74,40 @@ const bankCodeRequestCases = [
   ["reply with six-digit code", "For bank KYC, reply with the six-digit code we just sent."],
   ["enter one-time code", "Enter the one-time code to finish updating your bank account KYC."],
   ["share verification code", "Share the verification code with the bank to confirm your KYC."],
+  ["UPI transaction requests KYC verification code", "Dear UPI user debited by 160.00, trf to MERCHANT. To verify KYC, send the verification code we just sent."],
 ];
 
 console.log("\nBank KYC code-request checks:");
 for (const [name, text] of bankCodeRequestCases) {
   const prediction = classifyMessage(text);
   const cue = prediction.cues.find((item) => item.label === "Asks for a secret");
-  const passed = prediction.labelKey === "suspicious" && Boolean(cue) && text.includes(cue.match);
-  console.log(`${passed ? "PASS" : "FAIL"} ${name}: ${prediction.label}${cue ? ` · highlighted "${cue.match}"` : ""}`);
+  const passed =
+    prediction.labelKey === "suspicious" &&
+    prediction.nextStep === "Don't share the code. Open your bank app directly." &&
+    Boolean(cue) &&
+    text.includes(cue.match);
+  console.log(`${passed ? "PASS" : "FAIL"} ${name}: ${prediction.label} · ${prediction.nextStep}${cue ? ` · highlighted "${cue.match}"` : ""}`);
+  if (!passed) {
+    process.exitCode = 1;
+  }
+}
+
+const linkMessage = demoCases[0][1];
+const linkNextStep = classifyMessage(linkMessage).nextStep;
+const urgentLinklessMessage = "URGENT: Your bank KYC account will be blocked today. Verify immediately.";
+const urgentLinklessResult = classifyMessage(urgentLinklessMessage);
+
+console.log("\nSuspicious-message next-step checks:");
+for (const [name, passed, nextStep] of [
+  ["link detected", linkNextStep === "Don't tap the link. Open your bank app directly.", linkNextStep],
+  [
+    "no-link urgent message",
+    urgentLinklessResult.labelKey === "suspicious" &&
+      urgentLinklessResult.nextStep === "Don't let the message rush you. Open your bank app directly.",
+    urgentLinklessResult.nextStep,
+  ],
+]) {
+  console.log(`${passed ? "PASS" : "FAIL"} ${name}: ${nextStep}`);
   if (!passed) {
     process.exitCode = 1;
   }
