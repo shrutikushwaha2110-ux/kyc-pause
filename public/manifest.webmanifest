@@ -1,0 +1,25 @@
+{
+  "id": "/",
+  "name": "KYC Pause",
+  "short_name": "KYC Pause",
+  "description": "Check a bank KYC text safely on this device.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f8f4e9",
+  "theme_color": "#10233f",
+  "icons": [
+    {
+      "src": "/kyc-pause-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/kyc-pause-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

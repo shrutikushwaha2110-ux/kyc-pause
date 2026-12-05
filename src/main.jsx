@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { classifyMessage, demoMessages } from "./model.js";
 import "./style.css";
@@ -7,42 +7,83 @@ function ShieldMark() {
   return (
     <svg aria-hidden="true" viewBox="0 0 36 40" className="shield-mark">
       <path d="M18 2 32 7v11c0 9-5.8 15.5-14 20C9.8 33.5 4 27 4 18V7l14-5Z" fill="currentColor" />
-      <path d="m11.5 19 4.2 4.2 9-9" fill="none" stroke="#fffdf8" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.7" />
+      <path d="m11.5 19 4.2 4.2 9-9" fill="none" stroke="#fffaf0" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.7" />
     </svg>
   );
 }
 
-function Result({ result }) {
+function HighlightedMessage({ message, cues }) {
+  const ranges = cues
+    .map((cue) => {
+      const start = message.toLowerCase().indexOf(cue.match.toLowerCase());
+      return start < 0 ? null : { start, end: start + cue.match.length };
+    })
+    .filter(Boolean)
+    .sort((left, right) => left.start - right.start)
+    .reduce((merged, range) => {
+      const previous = merged[merged.length - 1];
+      if (previous && range.start <= previous.end) {
+        previous.end = Math.max(previous.end, range.end);
+      } else {
+        merged.push({ ...range });
+      }
+      return merged;
+    }, []);
+
+  if (ranges.length === 0) return <>{message}</>;
+
+  const parts = [];
+  let cursor = 0;
+  for (const range of ranges) {
+    if (cursor < range.start) parts.push(message.slice(cursor, range.start));
+    parts.push(<mark key={`${range.start}-${range.end}`}>{message.slice(range.start, range.end)}</mark>);
+    cursor = range.end;
+  }
+  if (cursor < message.length) parts.push(message.slice(cursor));
+  return <>{parts}</>;
+}
+
+function Result({ result, message, resultRef }) {
   if (!result) return null;
 
   return (
-    <section className={`result result--${result.labelKey}`} aria-live="polite">
-      <div className="result-heading">
-        <span className="result-kicker">YOUR CHECK</span>
-        <span className={`risk-pill risk-pill--${result.labelKey}`}>{result.label}</span>
+    <section ref={resultRef} className={`result result--${result.labelKey}`} aria-live="polite">
+      <div className="safe-action">
+        <span className="safe-action-icon" aria-hidden="true">→</span>
+        <div>
+          <p className="section-label">SAFEST NEXT ACTION</p>
+          <p>{result.nextStep}</p>
+        </div>
       </div>
-      <h2>{result.headline}</h2>
+      <div className="verdict">
+        <div className="verdict-row">
+          <p className="section-label">MESSAGE CHECK</p>
+          <span className={`risk-pill risk-pill--${result.labelKey}`}>{result.label}</span>
+        </div>
+        <h2>{result.headline}</h2>
+      </div>
       {result.cues.length > 0 ? (
-        <div className="cues-block">
-          <p className="section-label">What we noticed</p>
+        <div className="evidence">
+          <p className="section-label">EVIDENCE IN YOUR MESSAGE</p>
           <ul className="cue-list">
             {result.cues.map((cue) => (
-              <li key={cue.label}>
-                <span className="cue-dot" />
+              <li key={`${cue.label}-${cue.match}`}>
+                <span className="cue-dot" aria-hidden="true" />
                 <span>{cue.label}: <q>{cue.match}</q></span>
               </li>
             ))}
           </ul>
         </div>
       ) : (
-        <p className="no-cues">No common scam signals spotted. Stay cautious with unexpected messages.</p>
+        <p className="no-cues">
+          {result.labelKey === "outside"
+            ? "This message doesn't appear to be about bank KYC, so KYC scam cues were not assessed."
+            : "No matching scam cues were found in this message. Stay cautious with unexpected texts."}
+        </p>
       )}
-      <div className="next-step">
-        <span className="next-step-icon" aria-hidden="true">→</span>
-        <div>
-          <p className="section-label">A safe next step</p>
-          <p>{result.nextStep}</p>
-        </div>
+      <div className="original-message">
+        <p className="section-label">MESSAGE EXCERPT</p>
+        <p><HighlightedMessage message={message} cues={result.cues} /></p>
       </div>
       <p className="disclaimer">This is an estimate, not a bank verification.</p>
     </section>
@@ -52,7 +93,10 @@ function Result({ result }) {
 function App() {
   const [message, setMessage] = useState("");
   const [result, setResult] = useState(null);
+  const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
+  const [showDemos, setShowDemos] = useState(false);
+  const resultRef = useRef(null);
 
   function checkMessage(event) {
     event.preventDefault();
@@ -62,44 +106,74 @@ function App() {
       return;
     }
     setError("");
+    setNotice("");
     setResult(classifyMessage(message));
+  }
+
+  async function pasteFromClipboard() {
+    setError("");
+    setNotice("");
+    let timeoutId;
+    try {
+      if (!navigator.clipboard?.readText) throw new Error("Clipboard reading is not available in this browser.");
+      const clipboardText = await Promise.race([
+        navigator.clipboard.readText(),
+        new Promise((_, reject) => {
+          timeoutId = window.setTimeout(() => reject(new Error("Clipboard permission timed out.")), 3000);
+        }),
+      ]);
+      if (!clipboardText.trim()) {
+        setNotice("Your clipboard is empty. You can paste the SMS into the box manually.");
+        return;
+      }
+      setMessage(clipboardText.slice(0, 2000));
+      setResult(null);
+    } catch {
+      setNotice("Clipboard access was unavailable. Tap the message box and paste the SMS manually.");
+    } finally {
+      window.clearTimeout(timeoutId);
+    }
   }
 
   function clearMessage() {
     setMessage("");
     setResult(null);
     setError("");
+    setNotice("");
+    setShowDemos(false);
   }
 
-  function useSample() {
-    setMessage(demoMessages[0].text);
-    setResult(null);
+  function runDemo(example) {
+    setMessage(example.text);
+    setResult(classifyMessage(example.text));
     setError("");
+    setNotice("");
+    setShowDemos(false);
+    window.requestAnimationFrame(() => resultRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" }));
   }
 
   return (
     <div className="app-shell">
       <header className="topbar">
-        <a className="brand" href="#" aria-label="KYC Pause home" onClick={(event) => event.preventDefault()}>
+        <a className="brand" href="/" aria-label="KYC Pause home">
           <ShieldMark />
           <span>KYC<span className="brand-light"> PAUSE</span></span>
         </a>
-        <span className="local-badge"><span /> Runs on this device</span>
+        <span className="local-badge"><span /> On-device check</span>
       </header>
 
       <main>
         <section className="intro">
-          <p className="eyebrow"><span /> STAGE 1 <span className="eyebrow-divider">/</span> THE APPROACH</p>
-          <h1>A pause can<br />protect your <em>money.</em></h1>
-          <p className="intro-copy">Got a bank KYC text that feels off? Check it here before you tap, reply, or share anything.</p>
+          <h1>Check a bank KYC SMS</h1>
+          <p className="intro-copy">Paste a real message below to see a risk label, message cues, and a safer next step. It stays on this device.</p>
         </section>
 
         <section className="checker-card" aria-labelledby="checker-title">
           <div className="card-title-row">
             <div className="card-title-icon"><span>01</span></div>
             <div>
-              <p className="section-label">MESSAGE CHECK</p>
-              <h2 id="checker-title">What did the SMS say?</h2>
+              <p className="section-label">PRIVATE MESSAGE CHECK</p>
+              <h2 id="checker-title">Paste a message</h2>
             </div>
           </div>
           <form onSubmit={checkMessage}>
@@ -109,58 +183,79 @@ function App() {
               value={message}
               onChange={(event) => {
                 setMessage(event.target.value);
-                if (error) setError("");
+                setResult(null);
+                setError("");
+                if (notice !== "pending") setNotice("");
               }}
-              placeholder="Paste the message here…"
-              rows="5"
+              placeholder="Paste the full text of the bank message here…"
+              rows="6"
               maxLength="2000"
               spellCheck="false"
             />
             <div className="input-meta">
-              <span>Only checked here. Never sent or saved.</span>
+              <span>Stays on this device. Links and numbers are never opened.</span>
               <span>{message.length}/2000</span>
             </div>
             {error && <p className="form-error" role="alert">{error}</p>}
+            {notice && <p className="form-notice" role="status">{notice}</p>}
             <div className="form-actions">
-              <button className="button button-primary" type="submit">
-                Check message <span aria-hidden="true">↗</span>
-              </button>
-              <button className="button button-text" type="button" onClick={useSample}>Try a fictional sample</button>
-              <button className="button button-clear" type="button" onClick={clearMessage} disabled={!message && !result}>Clear</button>
+              <button className="button button-primary" type="submit">Check message <span aria-hidden="true">↗</span></button>
+              <button className="button button-secondary" type="button" onClick={pasteFromClipboard}>Paste from clipboard</button>
+              <button className="button button-clear" type="button" onClick={clearMessage}>Clear</button>
             </div>
+            <button className="button button-demo" type="button" onClick={() => runDemo(demoMessages[0])}>
+              <span>Try an example</span>
+              <span className="demo-caption">See how it works with a fictional KYC text</span>
+            </button>
           </form>
-          <Result result={result} />
+          <Result result={result} message={message} resultRef={resultRef} />
         </section>
 
-        <section className="examples" aria-labelledby="examples-title">
-          <div className="examples-heading">
-            <div>
-              <p className="section-label">A QUICK LOOK</p>
-              <h2 id="examples-title">Three messages. Three checks.</h2>
+        <section className="demo-area" aria-label="Optional demo messages">
+          <button
+            className="demo-toggle"
+            type="button"
+            aria-expanded={showDemos}
+            aria-controls="demo-list"
+            onClick={() => setShowDemos((shown) => !shown)}
+          >
+            <span>{showDemos ? "Hide other demos" : "Try benign or ambiguous examples"}</span>
+            <span className="demo-toggle-icon" aria-hidden="true">{showDemos ? "−" : "+"}</span>
+          </button>
+          {showDemos && (
+            <div id="demo-list" className="demo-panel">
+              <p className="demo-intro">Choose a fictional lookalike or ambiguous SMS to run it through the same classifier.</p>
+              <div className="demo-grid">
+                {demoMessages.slice(1).map((example) => {
+                  const prediction = classifyMessage(example.text);
+                  return (
+                    <button className="demo-card" type="button" key={example.id} onClick={() => runDemo(example)}>
+                      <span className="demo-card-top">
+                        <span className="example-type">{example.type}</span>
+                        <span className={`risk-pill risk-pill--${prediction.labelKey}`}>{prediction.label}</span>
+                      </span>
+                      <span className="demo-message">{example.text}</span>
+                      <span className="demo-hint">{example.hint}</span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
-            <span className="model-tag"><span /> MODEL PREVIEW</span>
-          </div>
-          <p className="examples-intro">These fictional examples show the model’s actual predictions. Links are displayed as plain text.</p>
-          <div className="example-grid">
-            {demoMessages.map((example) => {
-              const prediction = classifyMessage(example.text);
-              return (
-                <article className="example-card" key={example.id}>
-                  <div className="example-meta">
-                    <span className="example-type">{example.type}</span>
-                    <span className={`mini-pill mini-pill--${prediction.labelKey}`}>{prediction.label}</span>
-                  </div>
-                  <p className="example-message">{example.text}</p>
-                  <p className="example-hint">{example.hint}</p>
-                </article>
-              );
-            })}
-          </div>
+          )}
         </section>
+
+        <details className="install-help">
+          <summary>About this demo</summary>
+          <div>
+            <p>Use this checker for English bank KYC messages. Its model was trained and evaluated on synthetic examples.</p>
+            <p>Messages are classified in your browser and aren't saved or sent to a server. Links and phone numbers in SMS text are displayed as plain text and never opened.</p>
+            <p>Android sharing is not included; it has not been tested on a real phone.</p>
+          </div>
+        </details>
       </main>
       <footer>
-        <span>KYC PAUSE <span className="footer-dot">•</span> A safety-first demo</span>
-        <span>Fictional examples · No message leaves this device</span>
+        <span>KYC PAUSE <span className="footer-dot">•</span> English · Indian bank KYC SMS</span>
+        <span>No message leaves this device</span>
       </footer>
     </div>
   );

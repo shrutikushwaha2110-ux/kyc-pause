@@ -110,7 +110,7 @@ function scamProbability(text) {
   return scamExp / (scamExp + benignExp);
 }
 
-const secretRequestPattern = /\b(?:share|send|enter)\b.{0,35}\b(?:otp|one[- ]time password|pin|password)\b/gi;
+const secretRequestPattern = /\b(?:send|share|enter|reply\s+with)\b.{0,55}\b(?:otp|one[- ]time (?:password|code)|(?:verification|security|confirmation|six[- ]digit|6[- ]digit) code|pin|password)\b/gi;
 
 function findSecretRequest(text) {
   for (const match of text.matchAll(secretRequestPattern)) {
@@ -137,6 +137,12 @@ const cueRules = [
   { label: "Requests sensitive details", pattern: /\b(?:share|send|submit|enter|confirm|verify|update)\b.{0,45}\b(?:aadhaar|aadhar|pan|card number|bank details|account details|customer id)\b/i },
 ];
 
+const bankKycContextPattern = /\b(?:kyc|bank account|account|debit card|credit card|net banking|mobile banking)\b/i;
+const unrelatedMessagePatterns = [
+  /\b(?:parcel|courier|shipment|package|delivery|tracking number|track(?:ing)? (?:your )?(?:parcel|package|shipment))\b/i,
+  /\b(?:job offer|job vacancy|job opening|job opportunity|recruitment|employment|hiring|work[- ]from[- ]home|interview)\b/i,
+];
+
 function findCues(text) {
   return cueRules.flatMap(({ label, pattern, find }) => {
     const match = find ? find(text) : text.match(pattern)?.[0];
@@ -144,23 +150,42 @@ function findCues(text) {
   }).slice(0, 3);
 }
 
+function isOutsideScope(text) {
+  return !bankKycContextPattern.test(text) && unrelatedMessagePatterns.some((pattern) => pattern.test(text));
+}
+
 export function classifyMessage(text) {
   const probability = scamProbability(text);
-  const labelKey = probability >= 0.72 ? "suspicious" : probability >= 0.01 ? "unclear" : "few";
+  const outsideScope = isOutsideScope(text);
+  const cues = findCues(text);
+  const directSecretRequest = cues.some((cue) => cue.label === "Asks for a secret");
+  const bankKycMessage = bankKycContextPattern.test(text);
+  const labelKey = outsideScope
+    ? "outside"
+    : bankKycMessage && directSecretRequest
+      ? "suspicious"
+      : probability >= 0.72
+        ? "suspicious"
+        : probability >= 0.01
+          ? "unclear"
+          : "few";
   const labels = {
     suspicious: "Suspicious",
     unclear: "Unclear",
     few: "Few scam indicators",
+    outside: "Outside scope",
   };
   const headlines = {
-    suspicious: "Don't tap the link. Open your bank app directly.",
+    suspicious: "This message has common scam signals.",
     unclear: "There isn’t enough to be sure.",
     few: "No strong scam pattern spotted.",
+    outside: "This message is outside the bank KYC check.",
   };
   const nextSteps = {
-    suspicious: "If you need help, call the number printed on your card.",
+    suspicious: "Don't tap the link. Open your bank app directly.",
     unclear: "Don't use links in the message. Check in your bank app or call the number on your card.",
     few: "If you need to act, open your bank app directly or visit a branch.",
+    outside: "This checker only reviews bank KYC SMS. Verify other messages with the relevant organization through a trusted channel.",
   };
 
   return {
@@ -168,7 +193,7 @@ export function classifyMessage(text) {
     labelKey,
     probability,
     headline: headlines[labelKey],
-    cues: findCues(text),
+    cues: outsideScope ? [] : cues,
     nextStep: nextSteps[labelKey],
   };
 }
